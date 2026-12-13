@@ -15,6 +15,8 @@
 (require 'cl-lib)
 (require 'hud-modeline)
 
+(defvar overmark-mode-hook nil)
+
 (defvar anzu-cons-mode-line-p)
 (defvar projectile-mode nil)
 (defvar hud-modeline--test-inhibit nil
@@ -912,22 +914,26 @@ not a flag-toggling command."
   (should (equal '(overmark-mode nil overmark)
                  (assq 'overmark-mode hud-modeline-lighter-specs))))
 
-(ert-deftest hud-modeline--after-load-reapplies-minor-lighters ()
-  "Reloading a mode file re-applies elided minor lighters while keeping saved originals."
-  (let ((minor-mode-alist (list (list 'overmark-mode " Overmark")))
+(ert-deftest hud-modeline--mode-hook-applies-pending-lighter ()
+  "A late mode's hook applies its lighter once and removes the pending hook."
+  (let ((minor-mode-alist nil)
+        (overmark-mode-hook nil)
+        (hud-modeline--pending-lighters nil)
         (hud-modeline-lighter-specs '((overmark-mode nil overmark))))
     (unwind-protect
         (progn
           (hud-modeline-mode 1)
-          (should (memq #'hud-modeline--on-after-load after-load-functions))
+          (should (memq #'hud-modeline--sync-minor-lighters
+                        overmark-mode-hook))
+          (push (list 'overmark-mode " Overmark") minor-mode-alist)
+          (run-hooks 'overmark-mode-hook)
           (should-not (cadr (assq 'overmark-mode minor-mode-alist)))
-          ;; Simulate reloading the package resetting minor-mode-alist
-          (setcar (cdr (assq 'overmark-mode minor-mode-alist)) " Overmark")
-          (hud-modeline--on-after-load "overmark.el")
-          (should-not (cadr (assq 'overmark-mode minor-mode-alist)))
+          (should-not hud-modeline--pending-lighters)
+          (should-not (memq #'hud-modeline--sync-minor-lighters
+                            overmark-mode-hook))
           (hud-modeline-mode -1)
-          (should (equal " Overmark" (cadr (assq 'overmark-mode minor-mode-alist))))
-          (should-not (memq #'hud-modeline--on-after-load after-load-functions)))
+          (should (equal " Overmark"
+                         (cadr (assq 'overmark-mode minor-mode-alist)))))
       (hud-modeline-mode -1))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

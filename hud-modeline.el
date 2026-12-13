@@ -454,6 +454,9 @@ Use `hud-modeline-enable-segment' to re-enable."
 (defvar hud-modeline--saved-minor-lighters (make-hash-table :test #'eq)
   "Hash table mapping minor mode symbols to their original lighters.")
 
+(defvar hud-modeline--pending-lighters nil
+  "Minor mode lighter specifications awaiting their mode definitions.")
+
 (defun hud-modeline--apply-major-mode-name (&optional buffer)
   "Apply configured major mode name to `mode-name' in BUFFER (default current)."
   (with-current-buffer (or buffer (current-buffer))
@@ -473,13 +476,25 @@ Use `hud-modeline-enable-segment' to re-enable."
       (setf (map-elt hud-modeline--saved-minor-lighters mode) (cadr cell)))
     (setcar (cdr cell) value)))
 
-(defun hud-modeline--on-after-load (_file)
-  "Re-apply configured minor mode lighters after a file is loaded."
+(defun hud-modeline--sync-minor-lighters ()
+  "Apply pending lighters from mode hooks and remove completed hooks."
   (when (bound-and-true-p hud-modeline-mode)
     (seq-do (lambda (spec)
-              (unless (eq (nth 2 spec) :major)
-                (hud-modeline--apply-minor-lighter (nth 0 spec) (nth 1 spec))))
-            hud-modeline-lighter-specs)))
+              (when (assq (car spec) minor-mode-alist)
+                (hud-modeline--apply-minor-lighter (car spec) (cadr spec))
+                (remove-hook (intern (format "%s-hook" (car spec)))
+                             #'hud-modeline--sync-minor-lighters)
+                (setq hud-modeline--pending-lighters
+                      (delq spec hud-modeline--pending-lighters))))
+            (copy-sequence hud-modeline--pending-lighters))))
+
+(defun hud-modeline--watch-minor-lighter (spec)
+  "Apply minor lighter SPEC or wait for its mode hook."
+  (if (assq (car spec) minor-mode-alist)
+      (hud-modeline--apply-minor-lighter (car spec) (cadr spec))
+    (add-to-list 'hud-modeline--pending-lighters spec)
+    (add-hook (intern (format "%s-hook" (car spec)))
+              #'hud-modeline--sync-minor-lighters)))
 
 (defun hud-modeline--register-lighter (mode value &optional file)
   "Register and apply a lighter specification for MODE.
@@ -494,7 +509,14 @@ If omitted, FILE defaults to MODE."
   (if (eq file :major)
       (when (bound-and-true-p hud-modeline-mode)
         (seq-do #'hud-modeline--apply-major-mode-name (buffer-list)))
-    (hud-modeline--apply-minor-lighter mode value))
+    (if (bound-and-true-p hud-modeline-mode)
+        (progn
+          (setq hud-modeline--pending-lighters
+                (assq-delete-all mode hud-modeline--pending-lighters))
+          (remove-hook (intern (format "%s-hook" mode))
+                       #'hud-modeline--sync-minor-lighters)
+          (hud-modeline--watch-minor-lighter (list mode value file)))
+      (hud-modeline--apply-minor-lighter mode value)))
   (when (bound-and-true-p hud-modeline-mode)
     (force-mode-line-update t)))
 
@@ -555,6 +577,11 @@ When SPEC is a list of specifications, VALUE and FILE are ignored."
     (when-let* ((cell (assq mode minor-mode-alist)))
       (setcar (cdr cell) (map-elt hud-modeline--saved-minor-lighters mode)))
     (remhash mode hud-modeline--saved-minor-lighters))
+  (when (symbolp mode)
+    (remove-hook (intern (format "%s-hook" mode))
+                 #'hud-modeline--sync-minor-lighters)
+    (setq hud-modeline--pending-lighters
+          (assq-delete-all mode hud-modeline--pending-lighters)))
   (force-mode-line-update t))
 
 (defun hud-modeline--init-lighters ()
@@ -562,13 +589,18 @@ When SPEC is a list of specifications, VALUE and FILE are ignored."
   (when (and (bound-and-true-p hud-modeline-mode) hud-modeline-lighter-specs)
     (seq-do (lambda (spec)
               (unless (eq (nth 2 spec) :major)
-                (hud-modeline--apply-minor-lighter (nth 0 spec) (nth 1 spec))))
+                (hud-modeline--watch-minor-lighter spec)))
             hud-modeline-lighter-specs)
     (seq-do #'hud-modeline--apply-major-mode-name (buffer-list))))
 
 (defun hud-modeline--restore-lighters ()
   "Restore original minor mode lighters and `mode-name'.
 Called when `hud-modeline-mode' is disabled."
+  (seq-do (lambda (spec)
+            (remove-hook (intern (format "%s-hook" (car spec)))
+                         #'hud-modeline--sync-minor-lighters))
+          hud-modeline--pending-lighters)
+  (setq hud-modeline--pending-lighters nil)
   (map-do (lambda (mode orig-val)
             (when-let* ((cell (assq mode minor-mode-alist)))
               (setcar (cdr cell) orig-val)))
@@ -1597,14 +1629,12 @@ annotations show [on]/[off], name, and description."
         (add-hook 'after-make-frame-functions #'hud-modeline--on-make-frame)
         (add-hook 'after-change-major-mode-hook #'hud-modeline--invalidate-icon)
         (add-hook 'after-change-major-mode-hook #'hud-modeline--apply-major-mode-name)
-        (add-hook 'after-load-functions #'hud-modeline--on-after-load)
         (add-hook 'compilation-start-hook #'hud-modeline--on-compilation-start)
         (add-hook 'compilation-finish-functions #'hud-modeline--on-compilation-finish))
     (remove-hook 'enable-theme-functions #'hud-modeline--on-theme-enable)
     (remove-hook 'after-make-frame-functions #'hud-modeline--on-make-frame)
     (remove-hook 'after-change-major-mode-hook #'hud-modeline--invalidate-icon)
     (remove-hook 'after-change-major-mode-hook #'hud-modeline--apply-major-mode-name)
-    (remove-hook 'after-load-functions #'hud-modeline--on-after-load)
     (remove-hook 'compilation-start-hook #'hud-modeline--on-compilation-start)
     (remove-hook 'compilation-finish-functions #'hud-modeline--on-compilation-finish)
     (hud-modeline--restore-lighters)
